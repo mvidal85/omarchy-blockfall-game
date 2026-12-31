@@ -10,13 +10,20 @@
   canvas { display: block; }
   #hud { position: fixed; inset: 16px 20px auto 20px; display: flex; justify-content: space-between; font-size: 20px; pointer-events: none; }
   .screen { position: fixed; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
-  .screen.show { display: grid; }
+  .screen.show, .screen.editing { display: grid; }
   .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); }
   .screen button, .screen [data-click] { pointer-events: auto; }
   .screen h1 { margin: 0 0 16px; font-size: 64px; letter-spacing: 4px; color: var(--accent); }
   .screen p { margin: 8px 0; font-size: 18px; }
   .key { color: var(--accent); }
   .dim { color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #players { margin: 14px 0 6px; font-size: 18px; }
+  #player-name { pointer-events: auto; font: inherit; width: 11em; margin: 0 8px; padding: 4px 10px; text-align: center; text-transform: uppercase; color: var(--accent); background: transparent; border: 1px solid color-mix(in srgb, var(--foreground) 25%, transparent); border-radius: 8px; }
+  #player-name:focus { border-color: var(--accent); outline: none; }
+  #title .after-round, #over .edit { display: none; }
+  #ranking { margin: 10px auto 0; border-spacing: 18px 2px; font-size: 16px; text-align: left; }
+  #ranking td:nth-child(2) { text-align: right; }
+  #ranking .me { color: var(--accent); }
   #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 18px; text-align: left; }
 </style>
 <!-- three.js 0.180 and its bloom passes, as one global THREE. Game Vibes keeps
@@ -25,12 +32,18 @@
 <script src="../three.min.js"></script>
 </head>
 <body>
-<div id="hud"><span id="score">0</span><span class="dim">LEVEL <span id="level">1</span></span><span class="dim">BEST <span id="best">—</span></span></div>
+<div id="hud"><span id="score">0</span><span class="dim">LEVEL <span id="level">1</span></span><span class="dim"><span id="who"></span> · BEST <span id="best">—</span></span></div>
 
 <div id="title" class="screen show"><div>
   <h1>BLOCKFALL</h1>
-  <p>Rotate and place the falling blocks to clear lines. Don't let the stack reach the top.</p>
+  <p>Rotate and place the falling blocks to clear lines. Survive 10 levels of rising speed and garbage rows from the top.</p>
   <p><span class="key">←</span> <span class="key">→</span> move · <span class="key">↑</span> rotate · <span class="key">↓</span> soft drop · <span class="key">Space</span> hard drop · <span class="key">Space</span> to start</p>
+  <div id="players">
+    <p class="edit"><span class="key">←</span> PLAYER <input id="player-name" maxlength="10" spellcheck="false" autocomplete="off" aria-label="Player name"> <span class="key">→</span></p>
+    <p class="dim edit">Type your name · <span class="key">Enter</span> save</p>
+    <p class="dim after-round"><span class="key">N</span> change player</p>
+    <table id="ranking"></table>
+  </div>
   <p class="dim">? for all controls</p>
 </div></div>
 
@@ -55,6 +68,8 @@
     <tr><td class="key">↓ / S</td><td>Soft drop</td></tr>
     <tr><td class="key">Space</td><td>Hard drop · start, play again</td></tr>
     <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
+    <tr><td class="key">← →</td><td>Choose player (title and end screens)</td></tr>
+    <tr><td class="key">N</td><td>Change player (end screen)</td></tr>
     <tr><td class="key">M</td><td>Sound on or off</td></tr>
     <tr><td class="key">?</td><td>This help</td></tr>
   </table>
@@ -281,6 +296,10 @@ let _helpFrom = 'title';
 //   endRound(won, { title, detail })   call when the round is lost (false) or won (true)
 // =============================================================================
 const COLS = 10, ROWS = 20;
+const MAX_LEVEL = 10, LINES_PER_LEVEL = 10;
+// Garbage starts rising from the top at level 2. It speeds up gently to level 8, so beginners
+// can keep up; levels 9 and 10 are for pros.
+function garbageInterval() { return level <= 8 ? 16 - 0.9 * level : level === 9 ? 5 : 3; }
 const cellX = c => c - (COLS - 1) / 2;
 const cellY = r => (ROWS - 1) / 2 - r;
 
@@ -305,7 +324,7 @@ for (const [type, shape] of Object.entries(SHAPES)) {
 }
 
 let grid, active, bag = [], nextType = null;
-let dropTimer, lockTimer, lockResets, level, lines;
+let dropTimer, lockTimer, lockResets, level, lines, garbageTimer;
 let lockedMeshes = [];
 let pieceMeshes = [], ghostMeshes = [], previewMeshes = [];
 let visX = 0, visY = 0;                       // smoothed world position of the active piece
@@ -319,7 +338,93 @@ let particlePoints, particleVel, particleLife, particleNext = 0;
 
 let composer;
 
+// Players of this computer, each with their own record. 'PLAYER' is whoever has not typed a name.
+const UNNAMED = 'PLAYER';
+let players = saved.get('players', null), player = saved.get('player', UNNAMED);
+let _roundRecorded = true, _endedAt = 0, _lastState = null;
+if (!players) players = { [UNNAMED]: { best, level: null } };     // keeps the record from before names
+if (!players[player]) players[player] = { best: null, level: null };
+
+function savePlayers() {
+  saved.set('players', players);
+  saved.set('player', player);
+}
+
+function showPlayer() {
+  best = players[player].best;
+  $('best').textContent = best === null ? '—' : formatScore(best);
+  $('who').textContent = player;
+  $('player-name').value = player;
+  const ranked = Object.entries(players).filter(([, p]) => p.best !== null).sort((a, b) => b[1].best - a[1].best);
+  $('ranking').replaceChildren(...ranked.slice(0, 5).map(([name, p], i) => {
+    const row = document.createElement('tr');
+    row.className = name === player ? 'me' : '';
+    for (const text of [`${i + 1}. ${name}`, formatScore(p.best), p.level ? `level ${p.level}` : '']) row.insertCell().textContent = text;
+    return row;
+  }));
+}
+
+function choosePlayer(name) {
+  if (!players[name]) {
+    // The first name typed takes over the unnamed player's record.
+    if (player === UNNAMED && Object.keys(players).length === 1) {
+      players = { [name]: players[UNNAMED] };
+    } else players[name] = { best: null, level: null };
+  }
+  player = name;
+  savePlayers();
+  showPlayer();
+}
+
+function commitName() {
+  const name = $('player-name').value.trim().toUpperCase();
+  if (name && name !== player) choosePlayer(name);
+  else $('player-name').value = player;
+}
+
+function screenInput(key) {
+  if (performance.now() - _endedAt < 800) return false;     // keys still held from the round
+  if (key === 'n') {                  // names are typed on the title screen
+    show('title');
+    $('title').firstElementChild.append($('players'));
+    $('player-name').value = '';
+    $('player-name').focus();
+    return true;
+  }
+  const step = ['ArrowLeft', 'a'].includes(key) ? -1 : ['ArrowRight', 'd'].includes(key) ? 1 : 0;
+  if (!step) return false;
+  const names = Object.keys(players);
+  choosePlayer(names[(names.indexOf(player) + step + names.length) % names.length]);
+  return true;
+}
+
 function build() {
+  $('player-name').addEventListener('keydown', event => {
+    const field = $('player-name'), untouched = field.value === player;
+    // With nothing typed, these keep their usual job: start, leave, help.
+    if (untouched && [' ', 'Enter', 'Escape', '?'].includes(event.key)) { field.blur(); return; }
+    event.stopPropagation();
+    if (event.key === 'Enter') commitName();
+    else if (event.key === 'Escape') field.value = player;
+    else if (untouched && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) screenInput(event.key);
+    else return;
+    event.preventDefault();
+    field.select();
+  });
+  // The name field has the focus on the title screen, so typing never reaches the game's keys or
+  // Game Vibes Studio's (P leaves, R reloads). Studio only adds those while #title.show is on the
+  // page, and it swallows 'blur' events: hence the 'editing' class and focusout.
+  $('player-name').addEventListener('focusin', () => {
+    $('player-name').select();
+    if (state === 'title') $('title').classList.replace('show', 'editing');
+  });
+  $('player-name').addEventListener('focusout', () => {
+    $('title').classList.remove('editing');
+    if (state === 'title') $('title').classList.add('show');
+    commitName();
+  });
+  showPlayer();
+
   const dark = PALETTE.mode === 'dark';
   for (const type of Object.keys(SHAPES)) {
     const color = new THREE.Color(PALETTE[SHAPES[type].color]);
@@ -330,6 +435,12 @@ function build() {
   }
   ghostMaterial = new THREE.MeshStandardMaterial({
     color: PALETTE.foreground, transparent: true, opacity: 0.14, depthWrite: false,
+  });
+  // Garbage rows pushed in from the top: dull and flat, told apart from pieces by colour and shine.
+  const garbageColor = new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.foreground), 0.35);
+  pieceMaterials.G = new THREE.MeshStandardMaterial({
+    color: garbageColor, roughness: 0.75, metalness: 0,
+    emissive: garbageColor, emissiveIntensity: dark ? 0.08 : 0.02,
   });
 
   // The well: an unlit back wall so it matches the page, with a drawn grid on it.
@@ -448,8 +559,11 @@ function spawn() {
   nextType = drawFromBag();
   active = { type, rot: 0, x: Math.floor((COLS - SHAPES[type].size) / 2), y: -1 };
   dropTimer = 0; lockTimer = 0; lockResets = 0;
+  // The piece appears at the first free row, below any garbage already at the top, so garbage
+  // never causes a false top out. Only a truly full well ends the round.
+  while (active.y < ROWS && collides(active.x, active.y, active.rot)) active.y++;
   visX = cellX(active.x); visY = (ROWS - 1) / 2 - active.y;
-  if (collides(active.x, active.y, active.rot)) {
+  if (active.y >= ROWS) {
     endRound(false, { title: 'TOPPED OUT', detail: `You cleared ${lines} ${lines === 1 ? 'line' : 'lines'} at level ${level}` });
     return;
   }
@@ -495,7 +609,35 @@ function tryRotate() {
 }
 
 function dropInterval() {
-  return Math.max(0.06, 0.8 * Math.pow(0.86, level - 1));
+  // Same split as the garbage: a gentle ramp to level 8, then a jump.
+  return Math.max(0.05, 0.8 * Math.pow(level <= 8 ? 0.92 : 0.85, level - 1));
+}
+
+// A solid garbage row appears at the top and stays there. Garbage blocks grow downward from
+// the top row, one row per garbage event, and never move once placed.
+const isGarbageRow = row => row.every(v => v === 'G');
+function addGarbageRow() {
+  // Find the first row that is not garbage; if it is free, the garbage block grows by one.
+  let g = 0;
+  while (g < ROWS && isGarbageRow(grid[g])) g++;
+  if (g >= ROWS || !grid[g].every(v => v === -1)) return;   // the stack reached the garbage: no room
+  grid[g] = Array(COLS).fill('G');
+  // If the new garbage row lands on the active piece, push the piece below it.
+  if (active && collides(active.x, active.y, active.rot)) {
+    let y = active.y;
+    while (y < ROWS && collides(active.x, y, active.rot)) y++;
+    if (y >= ROWS) {
+      rebuildStackMeshes();
+      shake = 0.5;
+      endRound(false, { title: 'BURIED', detail: `The garbage reached the top on level ${level}` });
+      return;
+    }
+    active.y = y; nudgeLock();
+  }
+  rebuildStackMeshes();
+  shake = Math.max(shake, 0.2);
+  noise(0.12, 0.15, 500);
+  sound(110, 0.12, 'square', 80, 0.08);
 }
 
 function hardDrop() {
@@ -542,12 +684,20 @@ function rebuildStackMeshes() {
 }
 
 function clearLines() {
+  // Garbage rows never count as cleared: they only leave when a line below is cleared.
   const full = [];
-  for (let r = 0; r < ROWS; r++) if (grid[r].every(v => v !== -1)) full.push(r);
+  for (let r = 0; r < ROWS; r++) {
+    if (isGarbageRow(grid[r])) continue;
+    if (grid[r].every(v => v !== -1)) full.push(r);
+  }
   if (!full.length) return;
   for (const r of full) burstParticles(r);
-  grid = grid.filter(row => !row.every(v => v !== -1));
+  const garbageCount = grid.filter(isGarbageRow).length;
+  grid = grid.filter(row => !isGarbageRow(row) && !row.every(v => v !== -1));
   while (grid.length < ROWS) grid.unshift(Array(COLS).fill(-1));
+  // Keep the garbage pinned to the top, one row fewer per line cleared below.
+  const left = Math.max(0, garbageCount - full.length);
+  for (let i = 0; i < left; i++) grid[i] = Array(COLS).fill('G');
   rebuildStackMeshes();
 
   score += [0, 100, 300, 500, 800][full.length] * level;
@@ -560,11 +710,18 @@ function clearLines() {
   }
   noise(0.2, 0.12, 3000);
 
-  const newLevel = 1 + Math.floor(lines / 10);
+  if (lines >= MAX_LEVEL * LINES_PER_LEVEL) {
+    endRound(true, { title: 'YOU WIN', detail: `All ${MAX_LEVEL} levels cleared — score ${formatScore(score)}` });
+    return;
+  }
+  const newLevel = Math.min(MAX_LEVEL, 1 + Math.floor(lines / LINES_PER_LEVEL));
   if (newLevel > level) {
     level = newLevel;
-    $('level').textContent = level;
+    garbageTimer = 0;
+    $('level').textContent = `${level} · ${lines - (level - 1) * LINES_PER_LEVEL}/${LINES_PER_LEVEL}`;
     sound(523, 0.4, 'triangle', 1046, 0.15);
+  } else {
+    $('level').textContent = `${level} · ${lines - (level - 1) * LINES_PER_LEVEL}/${LINES_PER_LEVEL}`;
   }
 }
 
@@ -584,8 +741,10 @@ function burstParticles(row) {
 function reset() {
   grid = Array.from({ length: ROWS }, () => Array(COLS).fill(-1));
   bag = []; nextType = null;
-  level = 1; lines = 0; score = 0;
-  $('level').textContent = '1';
+  level = 1; lines = 0; score = 0; garbageTimer = 0;
+  _roundRecorded = false;
+  $('player-name').blur();
+  $('level').textContent = `1 · 0/${LINES_PER_LEVEL}`;
   rebuildStackMeshes();
   for (const mesh of pieceMeshes) mesh.visible = false;
   for (const mesh of ghostMeshes) mesh.visible = false;
@@ -599,6 +758,15 @@ function update(dt) {
   if (wasPressed('right')) tryMove(1);
   if (wasPressed('up')) tryRotate();
   if (wasPressed('action')) { hardDrop(); return; }
+
+  if (level >= 2) {
+    garbageTimer += dt;
+    if (garbageTimer >= garbageInterval()) {
+      garbageTimer = 0;
+      addGarbageRow();
+      if (state !== 'playing') return;
+    }
+  }
 
   const soft = isHeld('down');
   const interval = dropInterval() / (soft ? 15 : 1);
@@ -619,6 +787,20 @@ function update(dt) {
 }
 
 function draw(dt) {
+  if (state === 'title' && _lastState !== 'title') {
+    $('title').firstElementChild.append($('players'));
+    $('player-name').focus();
+  }
+  _lastState = state;
+  // Once a round ends, note the record and offer the player choice on the end screen.
+  if ((state === 'over' || state === 'won') && !_roundRecorded) {
+    _roundRecorded = true;
+    _endedAt = performance.now();
+    if (best !== players[player].best) players[player] = { best, level };
+    savePlayers();
+    $('over').firstElementChild.append($('players'));
+    showPlayer();
+  }
   // Smooth the active piece toward its logical cell, and show its ghost. Changes no rules.
   if (state === 'playing' && active) {
     visX = THREE.MathUtils.damp(visX, cellX(active.x), 25, dt);
