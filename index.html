@@ -38,6 +38,9 @@
   #looks button { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 30px; border: 1px solid transparent; background: none; color: var(--foreground); font: 12px var(--display, serif); letter-spacing: 2px; cursor: pointer; }
   #looks button::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--swatch); box-shadow: 0 0 10px var(--swatch); }
   #looks button.on { border-color: var(--swatch); background: color-mix(in srgb, var(--swatch) 18%, transparent); }
+  #music { position: fixed; right: 16px; bottom: 20px; z-index: 2; padding: 8px 14px; border-radius: 30px; border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent); background: color-mix(in srgb, var(--background) 74%, transparent); color: var(--foreground); font: 12px var(--display, serif); letter-spacing: 2px; cursor: pointer; opacity: .55; }
+  #music.on { opacity: 1; border-color: var(--accent); }
+  body.playing #music { opacity: .4; }
   body.playing #looks { opacity: .28; }
   body.playing #looks:hover { opacity: 1; }
   #banner { position: fixed; left: 0; right: 0; top: 34%; text-align: center; font: bold 72px var(--display, serif); letter-spacing: 14px; color: #fff; text-shadow: 0 0 30px var(--accent), 0 0 60px var(--accent); opacity: 0; pointer-events: none; }
@@ -92,6 +95,7 @@
     <tr><td class="key">← →</td><td>Choose player (title and end screens)</td></tr>
     <tr><td class="key">N</td><td>Change player (end screen)</td></tr>
     <tr><td class="key">↑ ↓</td><td>Change theme (title and end screens), or click it</td></tr>
+    <tr><td class="key">B</td><td>Music on or off</td></tr>
     <tr><td class="key">M</td><td>Sound on or off</td></tr>
     <tr><td class="key">?</td><td>This help</td></tr>
   </table>
@@ -874,6 +878,135 @@ function drawLooks(dt) {
   document.body.classList.toggle('playing', state === 'playing');
 }
 
+// -----------------------------------------------------------------------------
+// MUSIC — four original tunes written for this game, synthesized as they play. It runs
+// during a round, holds its place on pause and speeds up a little with each level.
+// M mutes it with the other sounds; B (or the button) turns only the music off.
+// -----------------------------------------------------------------------------
+// One original tune per theme, keyed by its id. Each bar is eight eighth notes ("note:length",
+// "-" is a rest); chords give the bass note of each bar; bass and drums are one-bar patterns
+// (bass: semitones above the root; drums: k low thump, s snap, h tick).
+const TUNES = {
+  // Sakura: the Japanese in scale (A Bb D E F), plucked and airy.
+  'sakura': { bpm: 132, lead: 'triangle', volume: 0.17, bass: [0, null, 7, null, 12, null, 7, null], drums: 'h---h-h-', chords: 'A A D A  F E D A  D D A# A  F D E A', bars: [
+    'A4:1 A4:1 A#4:2 A4:1 E5:1 D5:2', 'A#4:1 A4:1 F4:2 A4:4', 'D5:1 E5:1 F5:2 E5:1 D5:1 A#4:2', 'A4:2 A#4:1 D5:1 E5:4',
+    'F5:2 E5:1 F5:1 A5:2 F5:2', 'E5:1 D5:1 A#4:1 D5:1 E5:4', 'D5:1 A#4:1 A4:2 F4:1 A4:1 A#4:2', 'A4:2 E4:2 A4:2 -:2',
+    'D5:2 F5:1 A5:1 A#5:2 A5:2', 'F5:1 E5:1 D5:2 E5:1 F5:1 D5:2', 'A#4:1 D5:1 F5:2 E5:1 D5:1 A#4:2', 'A4:3 A#4:1 A4:4',
+    'A5:1 F5:1 E5:2 F5:1 E5:1 D5:2', 'D5:1 E5:1 F5:1 E5:1 D5:2 A#4:2', 'E5:2 D5:1 A#4:1 E5:2 A#4:2', 'A4:2 A4:1 A#4:1 A4:2 -:2',
+  ] },
+  // Elven Vale: D dorian, unhurried and singing over a rolling accompaniment.
+  'elven-vale': { bpm: 112, lead: 'sine', volume: 0.2, bass: [0, 7, 12, 14, 19, 14, 12, 7], drums: 'h-------', chords: 'D C G D  D F C D  F C G A  D C G D', bars: [
+    'D5:3 E5:1 F5:2 A5:2', 'G5:3 F5:1 E5:4', 'D5:2 G5:2 B5:3 A5:1', 'A5:6 -:2',
+    'F5:3 E5:1 D5:2 A4:2', 'C5:2 F5:2 A5:3 G5:1', 'G5:2 E5:2 C5:2 E5:2', 'D5:6 -:2',
+    'A5:3 G5:1 F5:2 C6:2', 'C6:2 B5:1 A5:1 G5:4', 'B5:2 A5:2 G5:2 D5:2', 'E5:3 F5:1 E5:4',
+    'F5:2 E5:1 F5:1 A5:2 D6:2', 'C6:3 A5:1 G5:4', 'B5:2 G5:2 E5:1 F5:1 G5:2', 'D5:8',
+  ] },
+  // Spice Sands: E phrygian dominant, winding over a hand drum.
+  'spice-sands': { bpm: 128, lead: 'sawtooth', volume: 0.055, bass: [0, null, 0, 7, null, 0, 7, null], drums: 'k-hsk-sh', chords: 'E E F E  A F D E  A A F E  D F D E', bars: [
+    'E4:2 F4:1 G#4:1 A4:2 G#4:1 F4:1', 'E4:1 F4:1 E4:2 B4:4', 'C5:1 B4:1 A4:2 F4:1 A4:1 C5:2', 'B4:2 G#4:1 F4:1 E4:4',
+    'A4:1 B4:1 C5:2 E5:2 C5:1 B4:1', 'C5:1 D5:1 C5:1 B4:1 A4:4', 'D5:2 C5:1 B4:1 A4:1 B4:1 G#4:2', 'E4:2 G#4:1 F4:1 E4:2 -:2',
+    'E5:3 F5:1 E5:1 D5:1 C5:2', 'E5:1 D5:1 C5:1 B4:1 C5:4', 'F5:2 E5:1 D5:1 C5:2 A4:2', 'B4:6 G#4:2',
+    'D5:1 F5:1 D5:1 B4:1 D5:2 F5:2', 'C5:1 F5:1 C5:1 A4:1 C5:2 F5:2', 'D5:1 C5:1 B4:1 A4:1 G#4:1 A4:1 B4:1 D5:1', 'E4:2 F4:1 E4:1 E4:2 -:2',
+  ] },
+  // Hero City: a driving march in D minor that opens into major.
+  'hero-city': { bpm: 148, lead: 'square', volume: 0.065, bass: [0, 0, 12, 0, 0, 12, 0, 12], drums: 'k-s-kks-', chords: 'D D A# C  D D A# A  F C G D  A# C D D', bars: [
+    'D5:2 A4:1 D5:1 F5:3 E5:1', 'D5:2 A5:4 -:2', 'A#4:1 D5:1 F5:2 A#5:3 A5:1', 'G5:2 E5:2 C5:2 E5:2',
+    'D5:2 A4:1 D5:1 F5:2 G5:2', 'A5:3 F5:1 D6:4', 'D6:2 C6:1 A#5:1 A5:2 F5:2', 'E5:2 C#5:2 A4:2 -:2',
+    'F5:2 C5:2 A5:3 G5:1', 'G5:2 E5:2 C6:4', 'B5:2 G5:1 B5:1 D6:3 C6:1', 'A5:6 -:2',
+    'A#5:2 F5:2 D5:2 F5:2', 'C6:2 G5:2 E5:2 G5:2', 'D6:2 A5:1 F5:1 A5:2 D6:2', 'D6:4 D5:2 -:2',
+  ] },
+};
+const midiOf = name => ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 })[name[0]] + (name[1] === '#' ? 1 : 0) + (Number(name.at(-1)) + 1) * 12;
+// Each tune flattened into one list per eighth note.
+const SONGS = Object.fromEntries(Object.entries(TUNES).map(([id, tune]) => {
+  const roots = tune.chords.trim().split(/\s+/).map(name => midiOf(`${name}2`));
+  const steps = tune.bars.flatMap((bar, b) => bar.split(' ').flatMap(token => {
+    const [name, length] = token.split(':');
+    return Array.from({ length: Number(length) }, (_, i) => ({ lead: i || name === '-' ? null : midiOf(name), length: Number(length), root: roots[b] }));
+  }));
+  return [id, steps];
+}));
+
+let musicOn = saved.get('music', true);
+let _tune = null, _tuneOut, _tuneNoise, _tuneStep = 0, _tuneTime = 0, _tuneId = null;
+
+function note(midi, at, seconds, type, volume) {
+  const osc = _tune.createOscillator(), gain = _tune.createGain();
+  osc.type = type;
+  osc.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(volume, at + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + seconds);
+  osc.connect(gain).connect(_tuneOut);
+  osc.start(at);
+  osc.stop(at + seconds + 0.02);
+}
+
+function tick(at, volume, tone) {
+  const source = _tune.createBufferSource(), filter = _tune.createBiquadFilter(), gain = _tune.createGain();
+  source.buffer = _tuneNoise;
+  filter.type = 'highpass';
+  filter.frequency.value = tone;
+  gain.gain.setValueAtTime(volume, at);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.05);
+  source.connect(filter).connect(gain).connect(_tuneOut);
+  source.start(at);
+}
+
+function playMusic() {
+  const wanted = state === 'playing' && musicOn && !saved.get('muted', false);
+  if (!wanted) {
+    if (_tune?.state === 'running') _tune.suspend();
+    return;
+  }
+  if (!_tune) {
+    try { _tune = new AudioContext(); } catch { return; }
+    _tuneOut = _tune.createGain();
+    _tuneOut.gain.value = 0.55;                          // under the game's own sounds
+    _tuneOut.connect(_tune.destination);
+    _tuneNoise = _tune.createBuffer(1, Math.ceil(_tune.sampleRate * 0.06), _tune.sampleRate);
+    const data = _tuneNoise.getChannelData(0), rand = rng(99);
+    for (let i = 0; i < data.length; i++) data[i] = rand() * 2 - 1;
+  }
+  if (_tune.state !== 'running') { _tune.resume(); return; }
+  const id = THEMES[themeIndex].id;
+  if (id !== _tuneId) { _tuneId = id; _tuneStep = 0; }       // a new theme starts its own tune
+  const tune = TUNES[id], song = SONGS[id];
+  const eighth = 60 / (tune.bpm + (level - 1) * 4) / 2;
+  if (_tuneTime < _tune.currentTime) _tuneTime = _tune.currentTime + 0.05;
+  while (_tuneTime < _tune.currentTime + 0.25) {
+    const step = song[_tuneStep % song.length], beat = _tuneStep % 8;
+    if (step.lead !== null) note(step.lead, _tuneTime, step.length * eighth * 0.92, tune.lead, tune.volume);
+    if (tune.bass[beat] !== null) note(step.root + tune.bass[beat], _tuneTime, eighth * 0.85, 'triangle', 0.14);
+    const drum = tune.drums[beat];
+    if (drum === 'k') note(36, _tuneTime, 0.11, 'sine', 0.3);
+    if (drum === 's') tick(_tuneTime, 0.09, 2200);
+    if (drum === 'h') tick(_tuneTime, 0.04, 6500);
+    _tuneTime += eighth;
+    _tuneStep++;
+  }
+}
+
+function setMusic(on) {
+  musicOn = on;
+  saved.set('music', on);
+  $('music').classList.toggle('on', on);
+  $('music').textContent = on ? '♪ MUSIC' : '♪ OFF';
+}
+
+function buildMusic() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'music';
+  button.style.setProperty('--swatch', 'var(--accent)');
+  button.addEventListener('click', () => setMusic(!musicOn));
+  $('looks').after(button);
+  setMusic(musicOn);
+  addEventListener('keydown', event => {
+    if (event.key.toLowerCase() === 'b' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && event.target.id !== 'player-name') setMusic(!musicOn);
+  });
+}
+
 // Players of this computer, each with their own record. 'PLAYER' is whoever has not typed a name.
 const UNNAMED = 'PLAYER';
 let players = saved.get('players', null), player = saved.get('player', UNNAMED);
@@ -1006,6 +1139,7 @@ function build() {
   composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.32, 0.6, 0.86));
   composer.addPass(new THREE.OutputPass());
   setTheme(themeIndex);
+  buildMusic();
 }
 
 function resized() {
@@ -1232,6 +1366,7 @@ function reset() {
   bag = []; nextType = null;
   level = 1; lines = 0; score = 0; garbageTimer = 0;
   _roundRecorded = false;
+  _tuneStep = 0;                                        // each round starts the tune over
   $('player-name').blur();
   $('level').textContent = `1 · 0/${LINES_PER_LEVEL}`;
   rebuildStackMeshes();
@@ -1276,6 +1411,7 @@ function update(dt) {
 }
 
 function draw(dt) {
+  playMusic();
   drawLooks(dt);
   if (state === 'title' && _lastState !== 'title') {
     $('title').firstElementChild.append($('players'));

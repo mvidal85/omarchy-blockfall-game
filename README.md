@@ -24,10 +24,11 @@ Or from the launcher: **Install → Gaming → Game Vibes**. Updates come throug
 | Space | Hard drop |
 | Esc or P | Pause |
 | Q | Back to Game Vibes |
+| B | Music on or off |
 | M | Mute |
 | / or ? | Help |
 
-Records are kept on your computer only. It is a single HTML page built with three.js, in the format Omarchy's `omarchy-make-game` skill produces.
+Each look has its own original tune, synthesized as it plays. Records are kept on your computer only. It is a single HTML page built with three.js, in the format Omarchy's `omarchy-make-game` skill produces.
 
 ## Credits
 
